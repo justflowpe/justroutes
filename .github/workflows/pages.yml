@@ -1,0 +1,68 @@
+name: Publicar JustRoutes con el índice de Lima
+
+# Cada cambio en la app, cada lunes (datos frescos de OpenStreetMap) y a mano.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Herramientas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          pip install -q osmium shapely
+
+      - name: Descargar Perú (Geofabrik) y recortar Lima Metropolitana + Callao
+        id: osm
+        continue-on-error: true
+        run: |
+          curl -fsSL --retry 3 -o peru.osm.pbf https://download.geofabrik.de/south-america/peru-latest.osm.pbf
+          osmium extract -b -77.25,-12.55,-76.6,-11.55 --strategy complete_ways peru.osm.pbf -o lima.osm.pbf --overwrite
+          ls -lh peru.osm.pbf lima.osm.pbf
+
+      - name: Armar el sitio
+        run: |
+          mkdir -p site
+          cp index.html .nojekyll site/
+          if [ "${{ steps.osm.outcome }}" = "success" ]; then
+            python tools/build_index.py lima.osm.pbf site
+          else
+            echo "::warning::No se pudo descargar OpenStreetMap; se publica la app sin el índice de Lima"
+          fi
+          du -sh site site/data 2>/dev/null || true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
