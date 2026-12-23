@@ -6,6 +6,7 @@ Genera, en la carpeta de salida:
   data/meta.json                  fecha de los datos y conteos
   data/venues.json                centros comerciales, galerías, mercados, supermercados y estaciones con nombre
   data/houses/<distrito>.json     números de casa por calle: {"Avenida X": [["737", lat, lng], ...]}
+  data/places/<distrito>.json     negocios con nombre: [[nombre, lat, lng, calle|null, tipo], ...]
 
 Cada punto lleva el distrito en que cae (por su polígono en OSM, admin_level=8), no el que diga la etiqueta.
 Son datos reales de OSM: el script no inventa ni estima ninguna coordenada.
@@ -32,6 +33,23 @@ VENUE_TAGS = {
     ('building', 'retail'), ('building', 'commercial'), ('landuse', 'retail'),
     ('amenity', 'bus_station'), ('public_transport', 'station'), ('railway', 'station'),
 }
+
+
+# Negocios con nombre (para ubicar por el nombre del local cuando la dirección no alcanza)
+PLACE_KEYS = ('shop', 'amenity', 'leisure', 'office', 'craft', 'healthcare', 'tourism', 'club', 'sport')
+PLACE_SKIP = {
+    ('amenity', 'parking'), ('amenity', 'bench'), ('amenity', 'waste_basket'), ('amenity', 'parking_space'),
+    ('amenity', 'bicycle_parking'), ('amenity', 'toilets'), ('amenity', 'drinking_water'), ('amenity', 'atm'),
+    ('leisure', 'park'), ('leisure', 'pitch'), ('leisure', 'playground'), ('amenity', 'shelter'), ('amenity', 'parking_entrance'),
+}
+
+
+def place_kind(tags) -> str | None:
+    for k in PLACE_KEYS:
+        v = tags.get(k)
+        if v and (k, v) not in PLACE_SKIP:
+            return f'{k}={v}'
+    return None
 
 
 def slug(name: str) -> str:
@@ -76,6 +94,7 @@ def main(src: str, out: str) -> None:
 
     # 2) Casas con número y lugares con nombre (nodos, vías cerradas y relaciones como áreas)
     houses: dict[str, dict[str, list]] = {}
+    places: dict[str, list] = {}
     venues = []
     seen_venues = set()
 
@@ -104,7 +123,9 @@ def main(src: str, out: str) -> None:
         street = tags.get('addr:street')
         kind = venue_kind(tags)
         name = tags.get('name')
-        if not ((number and street) or (kind and name)):
+        pkind = place_kind(tags)
+        brand = tags.get('brand')
+        if not ((number and street) or (kind and name) or (pkind and (name or brand))):
             continue
         p = point_of(obj)
         if not p or not in_lima(*p):
@@ -113,6 +134,13 @@ def main(src: str, out: str) -> None:
         d = district_of(lat, lng)
         if number and street:
             houses.setdefault(d or 'sin-distrito', {}).setdefault(street, []).append([number, lat, lng])
+        if pkind and (name or brand):
+            label = name or brand
+            # La marca va aparte si difiere del nombre ("Pikalo Los Olivos" con marca "Pikalo")
+            row = [label, lat, lng, street, pkind]
+            if brand and name and brand.lower() not in name.lower():
+                row.append(brand)
+            places.setdefault(d or 'sin-distrito', []).append(row)
         if kind and name:
             key = (name, round(lat, 3), round(lng, 3))
             if key not in seen_venues:
@@ -120,6 +148,7 @@ def main(src: str, out: str) -> None:
                 venues.append([name, d, lat, lng, kind])
 
     os.makedirs(os.path.join(out, 'data', 'houses'), exist_ok=True)
+    os.makedirs(os.path.join(out, 'data', 'places'), exist_ok=True)
     total_houses = 0
     files = {}
     for d, streets in sorted(houses.items(), key=lambda x: x[0] or ''):
@@ -131,6 +160,16 @@ def main(src: str, out: str) -> None:
         files[d] = {'file': fname, 'houses': n, 'streets': len(streets)}
         with open(os.path.join(out, 'data', 'houses', fname), 'w', encoding='utf-8') as f:
             json.dump(streets, f, ensure_ascii=False, separators=(',', ':'))
+    total_places = 0
+    for d, rows in sorted(places.items(), key=lambda x: x[0] or ''):
+        rows.sort(key=lambda r: r[0])
+        total_places += len(rows)
+        fname = f'{slug(d)}.json'
+        files.setdefault(d, {'file': None, 'houses': 0, 'streets': 0})
+        files[d]['places'] = len(rows)
+        files[d]['placesFile'] = fname
+        with open(os.path.join(out, 'data', 'places', fname), 'w', encoding='utf-8') as f:
+            json.dump(rows, f, ensure_ascii=False, separators=(',', ':'))
     venues.sort(key=lambda v: (v[1] or '', v[0]))
     with open(os.path.join(out, 'data', 'venues.json'), 'w', encoding='utf-8') as f:
         json.dump(venues, f, ensure_ascii=False, separators=(',', ':'))
@@ -142,12 +181,13 @@ def main(src: str, out: str) -> None:
         'osmTimestamp': stamp,
         'districts': files,
         'houses': total_houses,
+        'places': total_places,
         'venues': len(venues),
         'source': 'OpenStreetMap contributors (ODbL)',
     }
     with open(os.path.join(out, 'data', 'meta.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
-    print(f'casas: {total_houses} en {len(files)} distritos · lugares: {len(venues)}', file=sys.stderr)
+    print(f'casas: {total_houses} en {len(files)} distritos · negocios: {total_places} · centros comerciales y similares: {len(venues)}', file=sys.stderr)
 
 
 if __name__ == '__main__':
